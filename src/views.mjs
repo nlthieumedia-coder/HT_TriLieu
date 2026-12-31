@@ -1,4 +1,4 @@
-import { faqs, languages, modalities, requestStates, sources, steps, topics } from './content.mjs';
+import { changeKinds, changeStates, faqs, languages, modalities, queueLanes, requestStates, sources, steps, topics } from './content.mjs';
 
 export const escapeHtml = (value = '') => String(value ?? '').replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -16,8 +16,12 @@ const go = (slug, source = 'direct') => `/experts/${slug}${source !== 'direct' ?
 const book = (slug = '', source = 'direct') => `/dat-hen?${new URLSearchParams({ ...(slug && { expert: slug }), source })}`;
 const navLinks = { '/experts': 'Chuyên gia', '/buoi-dau': 'Buổi đầu', '/articles': 'Bài viết', '/ve-chung-toi': 'Về chúng tôi' };
 const preferences = { '': 'Chưa có ưu tiên', morning: 'Buổi sáng', afternoon: 'Buổi chiều', evening: 'Buổi tối' };
-const notices = { follow_up: 'Liên hệ yêu cầu mới', confirmation: 'Gửi xác nhận', reschedule: 'Báo đổi lịch', cancellation: 'Báo hủy lịch' };
-const actions = { reviewing: 'Nhận xử lý', responded: 'Ghi nhận đã liên hệ', completed: 'Đã diễn ra', no_show: 'Không tham dự', canceled: 'Hủy lịch / yêu cầu', closed: 'Đóng yêu cầu' };
+const notices = { follow_up: 'Liên hệ yêu cầu mới', confirmation: 'Gửi xác nhận', reschedule: 'Báo đổi lịch', cancellation: 'Báo hủy lịch', change_declined: 'Báo kết quả đề nghị đổi hoặc hủy' };
+const actions = {
+  reviewing: 'Nhận xử lý', responded: 'Ghi nhận đã liên hệ', completed: 'Đã diễn ra', no_show: 'Không tham dự',
+  canceled: 'Hủy lịch / yêu cầu', closed: 'Đóng yêu cầu', customer_reschedule: 'Khách đề nghị đổi giờ',
+  customer_cancel: 'Khách đề nghị hủy', decline_change: 'Từ chối đề nghị đổi hoặc hủy', rotate_tracking: 'Cấp lại liên kết theo dõi',
+};
 
 function brand() {
   return '<a class="brand" href="/" aria-label="Trị Liệu, trang chủ"><span class="brand-mark" aria-hidden="true"></span><span>Trị Liệu</span></a>';
@@ -48,7 +52,7 @@ ${booking ? actionLink('/dat-hen', 'Gửi yêu cầu hẹn') : actionLink('/expe
 ${config.demo ? '<aside class="demo-band"><div class="wrap">Bản minh họa · Dùng thông tin giả khi gửi thử.</div></aside>' : ''}
 <main id="main">${main}</main>
 <footer class="footer"><div class="wrap footer__grid"><div>${brand()}<p>Thông tin về chuyên gia, chi phí và cách chuẩn bị cho buổi tư vấn đầu tiên.</p></div>
-<nav aria-label="Thông tin website">${siteNav('')}<a href="/quyen-rieng-tu">Quyền riêng tư</a></nav>
+<nav aria-label="Thông tin website">${siteNav('')}<a href="/theo-doi">Theo dõi yêu cầu</a><a href="/quyen-rieng-tu">Quyền riêng tư</a></nav>
 <div><h2>Liên hệ</h2>${config.supportEmail ? `<p><a href="mailto:${e(config.supportEmail)}">${e(config.supportEmail)}</a></p>` : '<p>Kênh hỗ trợ sẽ được công bố khi mở dịch vụ.</p>'}<a href="/dieu-phoi">Khu vực điều phối</a></div>
 </div></footer></body></html>`;
 }
@@ -190,9 +194,95 @@ export function receipt(config, result, booking) {
   return layout(config, { title: 'Đã tiếp nhận yêu cầu', path: '/dat-hen', privatePage: true, booking,
     main: `<section class="section"><div class="wrap narrow panel"><h1>Đã tiếp nhận yêu cầu</h1><p>Mã yêu cầu</p>
 <p class="request-code">${e(result.code)}</p><p>Thời hạn phản hồi dự kiến <strong>${e(formatTime(result.dueAt))}</strong>.</p>
-<p>Điều phối sẽ liên hệ để xác nhận giờ và cách gặp. Hãy giữ mã này nếu cần trao đổi hoặc đổi lịch.</p>
+<p>Điều phối sẽ liên hệ để xác nhận giờ và cách gặp. Giữ mã này để đối soát khi cần trao đổi.</p>
+${result.trackingPath ? `<h2>Theo dõi yêu cầu</h2><p>Lưu liên kết riêng để xem trạng thái hoặc gửi đề nghị đổi, hủy. Liên kết có hiệu lực ${config.trackingDays} ngày kể từ khi cấp.</p>${trackingLink(result.trackingPath, true)}`
+  : '<p><a href="/theo-doi">Xem cách lấy lại liên kết theo dõi</a></p>'}
 ${config.demo ? '<p class="callout">Đây là yêu cầu mẫu. Có thể xem và xử lý thử trong khu vực điều phối.</p>' : ''}
 <div class="actions">${actionLink('/', 'Về trang chủ')}${actionLink('/buoi-dau', 'Xem hướng dẫn buổi đầu', 'secondary')}</div></div></section>` });
+}
+
+function trackingLink(path, openLink = false) {
+  return `<div class="tracking-link">
+<div class="actions">${openLink ? actionLink(path, 'Mở trang theo dõi') : ''}
+<button class="button button--secondary" type="button" data-copy-tracking hidden>Sao chép liên kết riêng</button></div>
+<label>Liên kết theo dõi riêng
+<input type="text" readonly value="${e(path)}" data-tracking-url autocomplete="off" spellcheck="false"></label>
+<p class="hint" data-copy-status role="status"></p></div>`;
+}
+
+export function trackingHelp(config) {
+  return layout(config, { title: 'Theo dõi yêu cầu', path: '/theo-doi', privatePage: true, main:
+    heading('Theo dõi yêu cầu', 'Mở liên kết riêng được cung cấp sau khi gửi yêu cầu hẹn.') +
+    `<section class="section section--tight"><div class="wrap narrow panel"><h2>Bạn chưa có liên kết?</h2>
+<p>Điều phối có thể cấp lại sau khi đối chiếu thông tin liên hệ đã dùng để gửi yêu cầu. Chuẩn bị mã yêu cầu nếu bạn còn lưu.</p>
+${config.supportEmail ? `<a href="mailto:${e(config.supportEmail)}">Liên hệ điều phối</a>` :
+  '<p class="hint">Ở bản minh họa, dùng liên kết từ màn hình tiếp nhận hoặc cấp lại trong khu vực điều phối.</p>'}
+</div></section>` });
+}
+
+export function trackingUnlock(config, path, error = '') {
+  return layout(config, { title: 'Mở trang theo dõi', path, privatePage: true, main:
+    heading('Mở trang theo dõi', 'Dùng liên kết riêng đã lưu để mở chi tiết yêu cầu.') +
+    `<section class="section section--tight"><div class="wrap narrow"><form class="form panel" method="post" action="${e(path)}" data-tracking-unlock>
+${hidden('action', 'unlock')}
+${error ? `<p role="alert" class="form-error">${e(error)}</p>` : ''}
+<label for="accessKey">Khóa trong liên kết riêng</label>
+<input id="accessKey" type="password" name="accessKey" required maxlength="64" pattern="[a-f0-9]{64}" autocomplete="off">
+<p class="hint">Nếu trình duyệt không tự mở, nhập phần khóa nằm sau dấu # trong liên kết.</p>
+<button class="button button--primary">Mở yêu cầu</button>
+<a href="/theo-doi">Tôi cần lấy lại liên kết</a></form></div></section>` });
+}
+
+function meetingDetails(value) {
+  if (value?.startsWith('https://') && !/\s/.test(value)) {
+    try {
+      const url = new URL(value);
+      if (url.protocol === 'https:' && !url.username && !url.password) {
+        return `<a href="${e(url.href)}" rel="noreferrer noopener" target="_blank">Mở liên kết tham gia</a>`;
+      }
+    } catch {
+      // Điều phối cũng có thể lưu tên phòng hoặc hướng dẫn dạng văn bản.
+    }
+  }
+  return e(value || 'Điều phối sẽ gửi thông tin tham gia.');
+}
+
+export function trackingPage(config, path, item, sent = false, error = '', requestedSlot = '') {
+  const openChange = item.changes.find((change) => change.status === 'pending');
+  const canSubmit = !openChange && (item.canCancel || item.canReschedule);
+  const formBase = `${hidden('action', 'change')}${hidden('csrf', item.csrf)}${hidden('version', item.version)}`;
+  const response = item.first_response_at ? `<div><dt>Đã liên hệ lần đầu</dt><dd>${e(formatTime(item.first_response_at))}</dd></div>` :
+    ['new', 'reviewing'].includes(item.status) ? `<div><dt>Hạn phản hồi</dt><dd>${e(formatTime(item.due_at))}</dd></div>` : '';
+  const appointment = item.status === 'confirmed' && item.start_at ? `<h2>Lịch đã xác nhận</h2><dl class="facts">
+<div><dt>Bắt đầu</dt><dd>${e(formatTime(item.start_at))}</dd></div><div><dt>Kết thúc dự kiến</dt><dd>${e(formatTime(item.end_at))}</dd></div>
+<div><dt>Phí khi chốt</dt><dd>${e(formatPrice(item.price))}</dd></div><div><dt>Cách tham gia</dt><dd>${meetingDetails(item.meeting)}</dd></div></dl>` : '';
+  return layout(config, { title: 'Theo dõi yêu cầu', path, privatePage: true, main:
+    heading('Theo dõi yêu cầu', 'Xem tình trạng yêu cầu và thông tin buổi hẹn.') +
+    `<section class="section section--tight"><div class="wrap split"><section class="panel">
+<h2>Yêu cầu của bạn</h2><p class="request-code">${e(item.code)}</p><p>${badge(item.status)}</p>
+<dl class="facts"><div><dt>Ngày gửi</dt><dd>${e(formatTime(item.created_at))}</dd></div>
+<div><dt>Chuyên gia</dt><dd>${e(item.expert_name || 'Đang chờ điều phối gợi ý')}</dd></div>
+<div><dt>Hình thức</dt><dd>${e(modalities[item.modality])}</dd></div>${response}</dl>${appointment}
+<form method="post" action="${e(path)}">${hidden('action', 'lock')}${hidden('csrf', item.csrf)}
+<button class="text-button">Đóng quyền xem trên thiết bị này</button></form></section>
+<section class="panel"><h2>Đổi hoặc hủy</h2>
+${sent && openChange ? '<p class="callout" role="status">Đã gửi đề nghị cho điều phối.</p>' : ''}
+${error ? `<p class="form-error" role="alert">${e(error)}</p>` : ''}
+${openChange ? `<p><strong>${e(changeKinds[openChange.kind])}</strong> · Đang chờ xử lý.</p>
+${item.status === 'confirmed' ? '<p>Giữ kế hoạch theo giờ đã xác nhận cho đến khi điều phối cập nhật kết quả.</p>' : ''}` :
+  canSubmit ? '<p>Điều phối sẽ xem đề nghị và cập nhật kết quả tại đây.</p>' : '<p>Yêu cầu hiện không nhận thêm đề nghị đổi hoặc hủy.</p>'}
+${canSubmit && item.canReschedule ? `<form method="post" action="${e(path)}" class="form change-form">
+${formBase}${hidden('kind', 'reschedule')}<label for="requested-slot">Giờ mới mong muốn (giờ Việt Nam)</label>
+<input type="datetime-local" id="requested-slot" name="requestedSlot" value="${e(requestedSlot)}" required>
+<button class="button button--primary">Gửi đề nghị đổi giờ</button></form>` : ''}
+${canSubmit && item.canCancel ? `<details class="change-form"><summary>Đề nghị hủy</summary><p>Điều phối sẽ kiểm tra và xác nhận kết quả hủy.</p>
+<form method="post" action="${e(path)}">${formBase}${hidden('kind', 'cancel')}
+<button class="button button--secondary">Gửi đề nghị hủy</button></form></details>` : ''}
+${item.changes.length ? `<h3 class="admin-heading">Lịch sử đề nghị</h3><ul class="history">
+${item.changes.map((change) => `<li><strong>${e(changeKinds[change.kind])} · ${e(changeStates[change.status])}</strong>
+<span>Gửi ${e(formatTime(change.created_at))}${change.requested_start_at ? ` · Giờ mong muốn ${e(formatTime(change.requested_start_at))}` : ''}</span>
+${change.resolved_at ? `<span>Cập nhật ${e(formatTime(change.resolved_at))}</span>` : ''}</li>`).join('')}</ul>` : ''}
+</section></div></section>` });
 }
 
 export function articlesPage(config, list, booking) {
@@ -222,6 +312,7 @@ export function simple(config, path, booking) {
       `<p>Đơn vị vận hành <strong>${e(config.operator)}</strong>. Phiên bản thông báo <strong>${e(config.policyVersion)}</strong>.</p>
       <h2>Thông tin được dùng để làm gì?</h2><p>Chúng tôi xử lý một phương thức liên hệ, lựa chọn chuyên gia hoặc hình thức, tên xưng hô và khoảng giờ nếu bạn cung cấp. Đội điều phối dùng thông tin để phản hồi, sắp lịch và hỗ trợ đổi hoặc hủy.</p>
       <h2>Ai có thể truy cập?</h2><p>Điều phối phụ trách công việc đặt hẹn. Chuyên gia được xem thông tin lịch mình phụ trách. Người quản trị được phân quyền theo nhiệm vụ.</p>
+      <h2>Liên kết theo dõi riêng</h2><p>Liên kết cho phép xem tình trạng, thông tin lịch và gửi đề nghị đổi hoặc hủy. Giữ liên kết riêng và đóng quyền xem khi dùng thiết bị chung.</p>
       <h2>Thời gian lưu</h2><p>Đội vận hành lên lịch ẩn danh dữ liệu liên hệ của yêu cầu đã kết thúc sau ${config.retentionDays} ngày, theo chính sách áp dụng. Số liệu vận hành tổng hợp chỉ dùng để theo dõi dịch vụ.</p>
       <h2>Liên hệ về dữ liệu</h2><p>${config.privacyEmail ? `<a href="mailto:${e(config.privacyEmail)}">${e(config.privacyEmail)}</a>` : 'Phiên bản minh họa sử dụng dữ liệu mẫu. Kênh liên hệ sẽ được công bố trước khi mở dịch vụ.'}</p>`],
     '/tu-danh-gia': ['Tự đánh giá tâm trạng', 'Công cụ đang chờ thẩm định chuyên môn.',
@@ -263,32 +354,46 @@ function admin(config, session, title, body, { description = '', error = '' } = 
 ${error ? `<p role="alert" class="form-error">${e(error)}</p>` : ''}${body}</div></section>` });
 }
 
-export function dashboardPage(config, session, { stats, rows, filter, booking }) {
+export function dashboardPage(config, session, { stats, rows, filter, lane, counts, booking }) {
   const labels = [['requests', 'Yêu cầu tuần này'], ['confirmed', 'Xác nhận tuần này'], ['completed', 'Buổi đã diễn ra'], ['overdue', 'Yêu cầu quá hạn']];
+  const laneQuery = (key) => new URLSearchParams({ lane: key, ...(filter ? { status: filter } : {}) });
   return admin(config, session, 'Điều phối lịch hẹn', `<div class="stats">${labels.map(([key, label]) => `<div><span>${e(label)}</span><strong>${stats[key]}</strong></div>`).join('')}</div>
-<div class="admin-filter"><form action="/dieu-phoi" method="get"><label for="status">Trạng thái</label><select id="status" name="status"><option value="">Tất cả</option>
+<h2 class="admin-heading">Hàng đợi ưu tiên</h2>
+<nav class="queue-tabs" aria-label="Nhóm ưu tiên">${Object.entries(queueLanes).map(([key, label]) =>
+  `<a href="/dieu-phoi?${e(laneQuery(key))}"${lane === key ? ' aria-current="page"' : ''}>${e(label)} <strong>${counts[key]}</strong></a>`).join('')}</nav>
+<p class="hint">Bộ đếm tính trên toàn bộ yêu cầu. Nhóm sắp quá hạn gồm yêu cầu chưa phản hồi và còn tối đa ${config.queueSoonHours} giờ.</p>
+<div class="admin-filter"><form action="/dieu-phoi" method="get">${hidden('lane', lane)}<label for="status">Trạng thái</label><select id="status" name="status"><option value="">Tất cả</option>
 ${Object.entries(requestStates).map(([key, label]) => `<option value="${key}"${selected(filter, key)}>${e(label)}</option>`).join('')}</select> <button class="button button--secondary">Lọc</button></form>
 ${session.role === 'owner' ? `<form action="/dieu-phoi/tiep-nhan" method="post">${csrf(session)}${hidden('paused', booking ? '1' : '0')}
 <button class="button button--secondary">${booking ? 'Tạm dừng nhận mới' : 'Gỡ tạm dừng'}</button></form>` : ''}</div>
-${rows.length ? `<div class="table-wrap"><table><caption>100 yêu cầu gần nhất theo thứ tự ưu tiên xử lý</caption><thead><tr><th>Mã yêu cầu</th><th>Chuyên gia</th><th>Trạng thái</th><th>Hạn phản hồi</th><th>Phụ trách</th></tr></thead><tbody>
+${rows.length ? `<div class="table-wrap"><table class="queue-table"><caption>${e(queueLanes[lane])} · Hiển thị tối đa 100 yêu cầu</caption><thead><tr><th scope="col">Mã yêu cầu</th><th scope="col">Chuyên gia</th><th scope="col">Trạng thái</th><th scope="col">Hạn phản hồi</th><th scope="col">Phụ trách</th><th scope="col">Việc tiếp theo</th></tr></thead><tbody>
 ${rows.map((row) => `<tr><td><a href="/dieu-phoi/yeu-cau/${e(row.code)}">${e(row.code)}</a></td><td>${e(row.expert_name || 'Nhờ gợi ý')}</td>
-<td>${badge(row.status)}</td><td>${e(formatTime(row.due_at))}</td><td>${e(row.assigned_to || 'Chưa phân công')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Chưa có yêu cầu ở trạng thái này.</div>'}
+<td>${badge(row.status)}</td><td>${e(formatTime(row.due_at))}${row.overdue ? '<span class="queue-alert">Quá hạn</span>' : row.soon ? '<span class="queue-soon">Sắp quá hạn</span>' : row.first_response_at ? '<span class="hint queue-alert-neutral">Đã phản hồi</span>' : ''}</td>
+<td>${e(row.assigned_to || 'Chưa phân công')}</td><td>${row.change_kind ? e(changeKinds[row.change_kind]) : row.waiting ? 'Phản hồi khách' : row.needs_contact ? 'Xử lý thông báo' : '—'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Chưa có yêu cầu phù hợp với bộ lọc này.</div>'}
 <h2 class="admin-heading">Số lần xem và gửi theo kênh trong tuần</h2>
 ${stats.channels.length ? `<div class="table-wrap"><table><thead><tr><th>Kênh</th><th>Hành động</th><th>Số lần</th></tr></thead><tbody>
 ${stats.channels.map((row) => `<tr><td>${e(sources[row.source])}</td><td>${row.event === 'booking_sent' ? 'Gửi yêu cầu' : 'Xem hồ sơ'}</td><td>${row.value}</td></tr>`).join('')}</tbody></table></div>` : '<p>Chưa có số liệu trong tuần.</p>'}`,
   { description: booking ? 'Đang nhận yêu cầu mới theo cấu hình.' : 'Hiện đang tạm dừng nhận yêu cầu mới.' });
 }
 
-export function detailPage(config, session, booking, experts, error = '') {
+export function detailPage(config, session, booking, experts, error = '', newTrackingPath = '') {
   const endpoint = `/dieu-phoi/yeu-cau/${booking.code}`;
   const beginning = `${csrf(session)}${hidden('version', booking.version)}`;
   const allowed = {
     new: ['reviewing', 'responded', 'canceled', 'closed'], reviewing: ['responded', 'canceled', 'closed'],
     confirmed: ['completed', 'no_show', 'canceled'],
   }[booking.status] || [];
-  const dateValue = booking.appointment ? new Date(Date.parse(booking.appointment.start_at) + 7 * 3_600_000).toISOString().slice(0, 16) : '';
+  const change = booking.pendingChange;
+  const date = change?.requested_start_at || booking.appointment?.start_at;
+  const dateValue = date ? new Date(Date.parse(date) + 7 * 3_600_000).toISOString().slice(0, 16) : '';
   const noticesList = booking.notices.filter((item) => item.status === 'pending');
-  return admin(config, session, booking.code, `<div class="split"><section class="panel">
+  return admin(config, session, booking.code, `<p class="back"><a href="/dieu-phoi">← Về hàng đợi ưu tiên</a></p>
+${change ? `<section class="panel change-panel"><h2>Khách đang chờ xử lý</h2><p><strong>${e(changeKinds[change.kind])}</strong> · Gửi ${e(formatTime(change.created_at))}</p>
+${change.requested_start_at ? `<p>Giờ mong muốn <strong>${e(formatTime(change.requested_start_at))}</strong>. Xác nhận bằng biểu mẫu lịch bên dưới.</p>` : ''}
+<form action="${endpoint}" method="post" class="actions">${beginning}${hidden('changeId', change.id)}
+${change.kind === 'cancel' ? '<button class="button button--primary" name="action" value="canceled">Chấp nhận hủy</button>' : ''}
+<button class="button button--secondary" name="action" value="decline_change">Từ chối đề nghị</button></form></section>` : ''}
+<div class="split"><section class="panel">
 <h2>Chi tiết yêu cầu</h2><p>${badge(booking.status)}</p><dl class="facts">
 <div><dt>Liên hệ</dt><dd>${e(booking.contact || 'Đã ẩn danh')}${booking.contact ? ` (${booking.contact_mode === 'email' ? 'email' : 'điện thoại'})` : ''}</dd></div>
 <div><dt>Tên xưng hô</dt><dd>${e(booking.display_name || '—')}</dd></div><div><dt>Hình thức</dt><dd>${e(modalities[booking.modality])}</dd></div>
@@ -296,18 +401,25 @@ export function detailPage(config, session, booking, experts, error = '') {
 <div><dt>Lần liên hệ đầu</dt><dd>${e(formatTime(booking.first_response_at))}</dd></div>
 ${booking.appointment ? `<div><dt>Giờ hẹn</dt><dd>${e(formatTime(booking.appointment.start_at))}</dd></div><div><dt>Phí khi chốt</dt><dd>${e(formatPrice(booking.appointment.price))}</dd></div>` : ''}</dl>
 ${allowed.length ? `<form method="post" action="${endpoint}" class="actions" aria-label="Cập nhật trạng thái">${beginning}
-${allowed.filter((id) => id !== 'responded' || !booking.first_response_at).map((id) => `<button class="button button--secondary" name="action" value="${id}">${e(actions[id])}</button>`).join('')}</form>` : ''}
+${allowed.filter((id) => (id !== 'responded' || !booking.first_response_at) && (id !== 'canceled' || change?.kind !== 'cancel'))
+  .map((id) => `<button class="button button--secondary" name="action" value="${id}">${e(actions[id])}</button>`).join('')}</form>` : ''}
 <h2>Việc cần liên hệ</h2>${noticesList.length ? noticesList.map((notice) => `<form action="${endpoint}" method="post" class="notice-row">
 ${beginning}${hidden('action', 'notice_done')}${hidden('noticeId', notice.id)}<span>${e(notices[notice.kind])}</span><button class="text-button">Đã thực hiện</button></form>`).join('') : '<p>Không còn thông báo chờ xử lý.</p>'}
+<h2>Liên kết theo dõi của khách</h2>
+${newTrackingPath ? `<p class="callout" role="status">Đã cấp liên kết mới. Gửi qua kênh liên hệ đã đối chiếu. Liên kết này chỉ hiện ở lần cấp.</p>${trackingLink(newTrackingPath)}`
+  : booking.contact ? `<p class="hint">${booking.trackingExpiresAt > Date.now() ? `Có hiệu lực đến ${e(formatTime(booking.trackingExpiresAt))}.` : 'Chưa có liên kết còn hiệu lực.'} Cấp lại sẽ vô hiệu hóa liên kết trước.</p>
+<details><summary>Cấp liên kết mới</summary><form action="${endpoint}" method="post" class="form change-form">
+${beginning}${hidden('action', 'rotate_tracking')}<label class="check"><input type="checkbox" name="verifiedRecipient" value="1" required> Đã đối chiếu người nhận.</label>
+<button class="button button--secondary">Cấp lại liên kết</button></form></details>` : '<p>Thông tin liên hệ đã ẩn danh.</p>'}
 </section><section class="panel"><h2>${booking.appointment ? 'Đổi giờ hẹn' : 'Xác nhận lịch'}</h2>
-${['reviewing', 'confirmed'].includes(booking.status) && booking.first_response_at ?
+${['reviewing', 'confirmed'].includes(booking.status) && booking.first_response_at && change?.kind !== 'cancel' ?
     `<form class="form" method="post" action="${endpoint}">${beginning}${hidden('action', 'confirmed')}
 <label for="assigned-expert">Chuyên gia</label><select id="assigned-expert" name="expertSlug" required><option value="">Chọn chuyên gia</option>
 ${experts.filter((item) => item.modalities.includes(booking.modality)).map((item) => `<option value="${e(item.slug)}"${selected(booking.expert_slug, item.slug)}>${e(item.name)}</option>`).join('')}</select>
 <label for="slot">Giờ hẹn theo giờ Việt Nam</label><input id="slot" type="datetime-local" name="slot" required value="${e(dateValue)}">
 <label for="meeting">Nơi gặp hoặc thông tin tham gia</label><textarea id="meeting" name="meeting" maxlength="500" required>${e(booking.appointment?.meeting)}</textarea>
 <button class="button button--primary">${booking.appointment ? 'Lưu giờ mới' : 'Xác nhận lịch'}</button></form>`
-    : `<p>${booking.status === 'new' || booking.status === 'reviewing' ? 'Ghi nhận đã liên hệ trước khi xác nhận.' : 'Yêu cầu đã kết thúc.'}</p>`}
+    : `<p>${change?.kind === 'cancel' ? 'Xử lý đề nghị hủy trước khi cập nhật giờ.' : booking.status === 'new' || booking.status === 'reviewing' ? 'Ghi nhận đã liên hệ trước khi xác nhận.' : 'Yêu cầu đã kết thúc.'}</p>`}
 <h2>Lịch sử</h2><ul class="history">${booking.history.map((event) => `<li><strong>${e(actions[event.action] || (event.action === 'notice_done' ? 'Đã thực hiện thông báo' : requestStates[event.to_status]))}</strong>
 <span>${e(event.actor)} · ${e(formatTime(event.created_at))}</span></li>`).join('')}</ul></section></div>`, { error });
 }

@@ -5,7 +5,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { loadConfig } from './config.mjs';
-import { modalities, sources, topics } from './content.mjs';
+import { modalities, queueLanes, sources, topics } from './content.mjs';
 import { createStore, FormError } from './store.mjs';
 import * as view from './views.mjs';
 
@@ -41,8 +41,12 @@ function redirect(res, location, headers = {}) {
 function cookie(config, token, maxAge) {
   return `tri_staff=${token}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Strict${config.demo ? '' : '; Secure'}`;
 }
-function getCookie(req) {
-  return (req.headers.cookie ?? '').split(';').map((item) => item.trim()).find((item) => item.startsWith('tri_staff='))?.slice(10);
+function getCookie(req, name = 'tri_staff') {
+  const prefix = `${name}=`;
+  return (req.headers.cookie ?? '').split(';').map((item) => item.trim()).find((item) => item.startsWith(prefix))?.slice(prefix.length);
+}
+function trackingCookie(config, path, token, maxAge) {
+  return `tri_tracking=${token}; Path=${path}; Max-Age=${maxAge}; HttpOnly; SameSite=Strict${config.demo ? '' : '; Secure'}`;
 }
 function compareToken(expected, actual) {
   return typeof actual === 'string' && expected.length === actual.length &&
@@ -108,6 +112,45 @@ function clientAddress(req, config) {
 
 export function makeApp(config) {
   const store = createStore(config);
+
+  async function trackingRoute(req, res, url, address) {
+    const path = url.pathname;
+    if (path === '/theo-doi' && req.method === 'GET') return html(res, view.trackingHelp(config));
+    const match = /^\/theo-doi\/(TL-[A-F0-9]{16})$/.exec(path);
+    if (!match) throw new FormError(404, 'Mở liên kết theo dõi riêng đã được cấp.');
+    const code = match[1];
+    const token = getCookie(req, 'tri_tracking');
+    if (req.method === 'GET') {
+      const tracking = store.customerView(code, token);
+      return html(res, tracking ? view.trackingPage(config, path, tracking, url.searchParams.get('sent') === '1') :
+        view.trackingUnlock(config, path));
+    }
+    const raw = await formBody(req);
+    if (raw.action === 'unlock') {
+      if (!store.rateLimit('tracking-unlock', address, 24, 900_000)) {
+        return html(res, view.trackingUnlock(config, path, 'Bạn đã thử nhiều lần. Vui lòng thử lại sau.'), 429);
+      }
+      const key = clean(raw.accessKey);
+      const access = store.trackingAccess(code, key);
+      if (!access) return html(res, view.trackingUnlock(config, path, 'Liên kết không hợp lệ hoặc đã hết hạn.'), 404);
+      const maxAge = Math.max(1, Math.ceil((access.expires_at - Date.now()) / 1000));
+      return redirect(res, path, { 'Set-Cookie': trackingCookie(config, path, key, maxAge) });
+    }
+    const tracking = store.customerView(code, token);
+    if (!tracking) return html(res, view.trackingUnlock(config, path, 'Mở lại liên kết theo dõi riêng của bạn.'), 404);
+    if (!compareToken(tracking.csrf, raw.csrf)) throw new FormError(403, 'Phiên biểu mẫu đã hết hiệu lực. Vui lòng tải lại trang.');
+    if (raw.action === 'lock') return redirect(res, path, { 'Set-Cookie': trackingCookie(config, path, '', 0) });
+    if (raw.action !== 'change') throw new FormError(422, 'Thao tác không hợp lệ.');
+    try {
+      store.requestChange(code, token, raw);
+      return redirect(res, `${path}?sent=1`);
+    } catch (error) {
+      if (!(error instanceof FormError)) throw error;
+      const refreshed = store.customerView(code, token);
+      if (!refreshed) return html(res, view.trackingUnlock(config, path, 'Liên kết theo dõi không còn hiệu lực.'), 404);
+      return html(res, view.trackingPage(config, path, refreshed, false, error.message, raw.requestedSlot), error.status);
+    }
+  }
 
   async function publicRoute(req, res, url, address) {
     const { pathname: path, searchParams } = url;
@@ -176,7 +219,7 @@ export function makeApp(config) {
     if (path === '/register' || path === '/login') return redirect(res, '/buoi-dau');
     if (path === '/healthz') return json(res, 200, { status: 'ok' });
     if (path === '/robots.txt') return send(res, 200, config.demo ? 'User-agent: *\nDisallow: /\n' :
-      `User-agent: *\nDisallow: /dieu-phoi\nDisallow: /api/\nSitemap: ${config.origin}/sitemap.xml\n`, 'text/plain; charset=utf-8');
+      `User-agent: *\nDisallow: /dieu-phoi\nDisallow: /theo-doi/\nDisallow: /api/\nSitemap: ${config.origin}/sitemap.xml\n`, 'text/plain; charset=utf-8');
     if (path === '/sitemap.xml') {
       const pages = ['/', '/experts', '/buoi-dau', '/ve-chung-toi', '/quyen-rieng-tu', ...store.listExperts().map((item) => `/experts/${item.slug}`)];
       const articles = store.publicArticles();
@@ -221,14 +264,25 @@ export function makeApp(config) {
     if (path === base) {
       if (data) return redirect(res, base);
       const filter = url.searchParams.get('status') || '';
-      return html(res, view.dashboardPage(config, session, { stats: store.dashboard(), rows: store.queue(filter), filter, booking: store.bookingEnabled() }));
+      const requestedLane = url.searchParams.get('lane');
+      const lane = isOwn(requestedLane, queueLanes) ? requestedLane : filter ? 'all' : 'priority';
+      const now = Date.now();
+      return html(res, view.dashboardPage(config, session, {
+        stats: store.dashboard(), rows: store.queue(filter, lane, now), filter, lane,
+        counts: store.queueCounts(now), booking: store.bookingEnabled(),
+      }));
     }
     const bookingMatch = /^\/dieu-phoi\/yeu-cau\/(TL-[A-F0-9]{16})$/.exec(path);
     if (bookingMatch) {
       const code = bookingMatch[1];
       if (data) {
         try {
-          store.updateBooking(code, data, session.username);
+          const result = store.updateBooking(code, data, session.username);
+          if (result?.trackingPath) {
+            store.auditRead(session.username, code);
+            return html(res, view.detailPage(config, session, store.requestDetail(code),
+              store.listExperts({ publicOnly: false }), '', result.trackingPath));
+          }
           return redirect(res, path);
         } catch (error) {
           if (!(error instanceof FormError) || error.status === 404) throw error;
@@ -278,7 +332,7 @@ export function makeApp(config) {
   const server = createServer({ maxHeaderSize: 12_000, requestTimeout: 30_000 }, async (req, res) => {
     const requestUrl = req.url ?? '/';
     const adminArea = requestUrl === '/dieu-phoi' || /^\/dieu-phoi[/?]/.test(requestUrl);
-    const privacyPage = adminArea || /^\/(?:api\/|dat-hen(?:[/?]|$)|screening(?:[/?]|$)|tu-danh-gia(?:[/?]|$))/.test(requestUrl);
+    const privacyPage = adminArea || /^\/(?:api\/|dat-hen(?:[/?]|$)|theo-doi(?:[/?]|$)|screening(?:[/?]|$)|tu-danh-gia(?:[/?]|$))/.test(requestUrl);
     for (const [name, value] of Object.entries(originHeaders)) res.setHeader(name, value);
     res.setHeader('Cache-Control', 'no-store');
     if (privacyPage || config.demo) res.setHeader('X-Robots-Tag', 'noindex, nofollow');
@@ -304,7 +358,9 @@ export function makeApp(config) {
         return send(res, 200, data, 'image/webp', { 'Cache-Control': 'public, max-age=3600' });
       }
       const address = clientAddress(req, config);
-      return adminArea ? await staffRoute(req, res, url, address) : await publicRoute(req, res, url, address);
+      if (adminArea) return await staffRoute(req, res, url, address);
+      if (url.pathname === '/theo-doi' || url.pathname.startsWith('/theo-doi/')) return await trackingRoute(req, res, url, address);
+      return await publicRoute(req, res, url, address);
     } catch (error) {
       const known = error instanceof FormError;
       if (!known) console.error('Request failed', error.code || error.name);

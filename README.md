@@ -1,6 +1,6 @@
 # Trị Liệu
 
-Mã nguồn website tiếng Việt theo kế hoạch phát triển Trị Liệu. Khách có thể xem chuyên gia, mức phí và cách gặp trước khi gửi yêu cầu hẹn. Điều phối xác nhận giờ bằng quy trình thủ công trong đợt thử nghiệm.
+Mã nguồn website tiếng Việt theo kế hoạch phát triển Trị Liệu. Bản 1.1 bổ sung trang theo dõi dành cho khách và hàng đợi ưu tiên cho điều phối.
 
 ## Chạy trên máy
 
@@ -21,10 +21,10 @@ Nếu PowerShell chặn script `npm.ps1`, dùng `npm.cmd start` và `npm.cmd tes
 ## Thử luồng chính
 
 1. Tại trang chủ, chọn **Xem chuyên gia và chi phí**. Mở hồ sơ đang nhận yêu cầu và xem hình thức, giá, thời lượng.
-2. Chọn **Gửi yêu cầu hẹn**, nhập liên hệ mẫu, đọc thông báo dữ liệu và gửi. Màn hình hiển thị mã yêu cầu và thời hạn phản hồi.
-3. Đăng nhập điều phối và mở yêu cầu vừa tạo. Chọn **Ghi nhận đã liên hệ**, rồi nhập một giờ tương lai và nơi hoặc cách tham gia.
-4. Chọn **Xác nhận lịch**. Đổi giờ, hủy và các việc cần liên hệ xuất hiện trong chi tiết. Khoảng trùng giờ của cùng chuyên gia bị chặn. Điều phối tự gửi thông tin qua kênh đã thống nhất và đánh dấu **Đã thực hiện** trong hàng đợi.
-5. Dùng khu vực **Hồ sơ chuyên gia** để tạo hồ sơ, bật xuất bản và bật nhận lịch. Dùng **Duyệt bài viết** để ghi tác giả, người duyệt và trạng thái.
+2. Chọn **Gửi yêu cầu hẹn**, nhập liên hệ mẫu, đọc thông báo dữ liệu và gửi. Sao chép liên kết riêng rồi chọn **Mở trang theo dõi**. Trang hiển thị trạng thái và hạn phản hồi.
+3. Đăng nhập điều phối và mở yêu cầu trong **Hàng đợi ưu tiên**. Chọn **Ghi nhận đã liên hệ**, nhập giờ tương lai và cách tham gia, rồi chọn **Xác nhận lịch**.
+4. Tải lại trang theo dõi để thấy lịch đã chốt. Gửi đề nghị đổi giờ hoặc hủy. Trong điều phối, mở nhóm **Đổi hoặc hủy**, xem đề nghị và chấp nhận bằng thao tác cập nhật lịch hoặc chọn **Từ chối đề nghị**. Tải lại trang khách để xem kết quả.
+5. Điều phối liên hệ qua kênh đã thống nhất và đánh dấu **Đã thực hiện**. Chủ hệ thống có thể cập nhật hồ sơ chuyên gia và duyệt bài viết từ menu quản trị.
 
 Màn hình **Lịch của tôi** dành cho tài khoản chuyên gia, chỉ hiện các lịch đã xác nhận được phân công và thông tin tham gia. Tạo tài khoản điều phối hoặc chuyên gia bằng lệnh dưới đây sau khi đặt biến môi trường `STAFF_PASSWORD` qua công cụ quản lý bí mật của bạn. Lệnh áp dụng lại tài khoản cùng tên để thay mật khẩu hoặc cập nhật vai trò.
 
@@ -63,6 +63,22 @@ node --env-file-if-exists=.env src/staff.mjs chuyen-gia-1 expert an-nhien
 | GET | `/healthz` | Phản hồi máy chủ dùng cho kiểm tra hoạt động. |
 
 `modality` nhận `online` hoặc `offline`. `contactMode` nhận `email` hoặc `phone`. `acknowledge` nhận `true` hoặc chuỗi `1`. Dùng cùng khóa và dữ liệu khi thử lại sau lỗi mạng. API trả 201 cho yêu cầu mới, 200 cho lần thử lại trùng khớp, 422 cho dữ liệu sai, 409 cho xung đột, 429 khi vượt giới hạn và 503 khi tạm dừng tiếp nhận.
+
+API tạo yêu cầu trả thêm `trackingPath`, một đường dẫn riêng chứa khóa truy cập ở fragment sau dấu `#`. Nếu tích hợp client khác, chỉ trả liên kết cho người vừa gửi và tránh đưa khóa vào analytics, nhật ký hoặc dữ liệu hỗ trợ. Lần gửi lại hợp lệ trả cùng liên kết nếu khóa ban đầu còn hiệu lực. Giá trị `null` chỉ trường hợp yêu cầu cũ hoặc liên kết ban đầu đã hết hạn hay bị cấp lại.
+
+## Nâng cấp từ bản 1.0
+
+1. Giải nén bản mới vào thư mục riêng. Dừng ứng dụng cũ và sao lưu nhất quán tệp SQLite bằng công cụ sao lưu hoặc sau khi SQLite đóng và hoàn tất ghi WAL.
+2. Giữ `.env`, `DB_PATH` và `APP_SECRET` tương ứng với môi trường đang chạy. Có thể chạy bản mới trỏ đến DB đã sao lưu để thử trước. Khi khởi động, ứng dụng bổ sung bảng `tracking_access` và `booking_changes` cùng các chỉ mục, giữ hồ sơ, tài khoản và lịch hẹn đã lưu.
+3. Chạy `npm test`, đăng nhập điều phối và kiểm tra một yêu cầu đã tồn tại. Với yêu cầu từ bản 1.0, mở **Cấp liên kết mới** sau khi đối chiếu khách qua thông tin liên hệ đã lưu.
+4. Thử tạo một yêu cầu mới, mở trang theo dõi, xác nhận lịch và xử lý đổi hoặc hủy. Giữ bản sao trước khi cập nhật cho đến khi kiểm tra xong.
+
+### Quy tắc theo dõi và điều phối
+
+- Liên kết có hiệu lực 30 ngày theo mặc định, chỉnh bằng `TRACKING_DAYS`. Mã yêu cầu là mã đối soát. Quyền xem yêu cầu riêng được xác thực bằng khóa trong liên kết. Cấp lại khóa vô hiệu hóa liên kết và phiên theo dõi trước đó. Ẩn danh yêu cầu kết thúc cũng thu hồi quyền theo dõi.
+- Khách có thể gửi một đề nghị chờ xử lý cho mỗi yêu cầu. Trạng thái và giờ đã chốt cập nhật khi điều phối xử lý. Đề nghị đổi giờ chỉ mở cho lịch đã xác nhận còn trong tương lai. Chấp nhận giờ mới vẫn kiểm tra trùng lịch như trước.
+- Hàng đợi mặc định ưu tiên **Quá hạn**, **Đổi hoặc hủy**, **Sắp quá hạn**, rồi đến các yêu cầu chưa phản hồi và tác vụ liên hệ còn lại. Định nghĩa sắp quá hạn theo `QUEUE_SOON_HOURS` (mặc định 2 giờ). Các bộ đếm có thể chồng nhau vì một yêu cầu vừa quá hạn vừa có đề nghị hủy. Dùng nhóm **Tất cả** để xem các yêu cầu đã xử lý.
+- Liên kết xuất hiện trên màn hình tiếp nhận. Hệ thống ghi việc cần liên hệ để điều phối gửi thủ công. Xác nhận lịch, đổi/hủy và cấp lại liên kết có thể thực hiện ngay cả khi tạm dừng nhận yêu cầu mới.
 
 ## Mở môi trường thật
 

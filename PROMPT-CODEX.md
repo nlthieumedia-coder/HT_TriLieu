@@ -1,8 +1,8 @@
 # Yêu cầu cho Codex
 
-Hãy làm việc trực tiếp trong thư mục mã nguồn Trị Liệu đã giải nén. Đọc README.md, kiểm tra Node.js 24 trở lên, chạy npm test và khởi động npm start. Mở bản chạy cục bộ và kiểm tra trang chủ, hồ sơ chuyên gia, biểu mẫu đặt hẹn và khu vực điều phối bằng dữ liệu giả.
+Hãy làm việc trực tiếp trong thư mục mã nguồn Trị Liệu 1.1 đã giải nén. Đọc README.md, kiểm tra Node.js 24 trở lên, chạy npm test và khởi động npm start. Dùng dữ liệu giả để kiểm tra gửi yêu cầu, mở trang theo dõi từ liên kết riêng, xác nhận lịch trong điều phối, gửi đề nghị đổi hoặc hủy và kiểm tra kết quả ở cả hai phía.
 
-Giữ nội dung tiếng Việt, lời giới thiệu, ba bài viết, trang hướng dẫn buổi đầu, quy trình gửi yêu cầu và các trạng thái đã có. Khi sửa lỗi, làm trên mã nguồn này và chạy lại kiểm thử. Duy trì việc hiển thị phí và thời lượng trước khi khách gửi yêu cầu, cũng như kiểm soát lịch trùng và phân quyền ở máy chủ.
+Giữ nội dung tiếng Việt, lời giới thiệu, ba bài viết, trang hướng dẫn buổi đầu và quy trình đặt hẹn hiện có. Duy trì kiểm tra lịch trùng, phân quyền, hạn của liên kết và nhóm ưu tiên. Giữ giờ đã xác nhận đến khi điều phối xử lý đề nghị. Nếu tôi nâng cấp từ bản 1.0, làm theo mục nâng cấp trong README để giữ tệp SQLite và cấu hình hiện có.
 
 Nếu tôi cung cấp hồ sơ thật, ảnh hoặc thông tin đơn vị vận hành, dùng đúng dữ liệu đó và thay các mục minh họa tương ứng. Đưa những hồ sơ có bằng chứng xác minh vào trạng thái xuất bản theo dữ liệu tôi cung cấp. Thiết lập quyền riêng tư, thời hạn phản hồi và kênh hỗ trợ dựa trên thông tin vận hành thật.
 

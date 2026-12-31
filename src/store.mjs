@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { contactEmail } from './config.mjs';
-import { articles, demoExperts, languages, modalities, sources, topics } from './content.mjs';
+import { articles, changeKinds, demoExperts, languages, modalities, queueLanes, sources, topics } from './content.mjs';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -23,6 +23,7 @@ const contactModes = ['email', 'phone'];
 const usernamePattern = /^[a-z0-9][a-z0-9._-]{2,39}$/;
 const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const accessTokenPattern = /^[0-9a-f]{64}$/;
 const iso = (time = Date.now()) => new Date(time).toISOString();
 const text = (value) => typeof value === 'string' ? value.trim() : '';
 const oneOf = (value, options) => Object.hasOwn(options, value);
@@ -82,6 +83,7 @@ CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL REFERENCES booking_requests(code), kind TEXT NOT NULL,
   status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS notification_queue ON notifications(code,status);
 CREATE TABLE IF NOT EXISTS staff (
   username TEXT PRIMARY KEY, role TEXT NOT NULL, expert_slug TEXT REFERENCES experts(slug),
   salt TEXT NOT NULL, password_hash BLOB NOT NULL
@@ -104,6 +106,15 @@ CREATE TABLE IF NOT EXISTS article_reviews (
 CREATE TABLE IF NOT EXISTS access_events (
   id INTEGER PRIMARY KEY, actor TEXT NOT NULL, resource TEXT NOT NULL, action TEXT NOT NULL, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tracking_access (
+  code TEXT PRIMARY KEY REFERENCES booking_requests(code), token_hash TEXT NOT NULL, expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS booking_changes (
+  id INTEGER PRIMARY KEY, code TEXT NOT NULL REFERENCES booking_requests(code), kind TEXT NOT NULL,
+  requested_start_at TEXT, status TEXT NOT NULL, created_at TEXT NOT NULL, resolved_at TEXT, resolved_by TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending_change ON booking_changes(code) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS booking_changes_history ON booking_changes(code,id DESC);
 `;
 
 export function createStore(config) {
@@ -233,6 +244,67 @@ export function createStore(config) {
     db.prepare('INSERT INTO notifications(code,kind,status,created_at,updated_at) VALUES (?,?,\'pending\',?,?)').run(code, kind, at, at);
   }
 
+  function trackingHash(token) {
+    return digest(`tracking-token:${token}`);
+  }
+
+  function trackingPath(code, token) {
+    return `/theo-doi/${code}#${token}`;
+  }
+
+  function saveTracking(code, token, now) {
+    db.prepare(`INSERT INTO tracking_access VALUES (?,?,?) ON CONFLICT(code)
+      DO UPDATE SET token_hash=excluded.token_hash,expires_at=excluded.expires_at`)
+      .run(code, trackingHash(token), now + config.trackingDays * DAY);
+  }
+
+  function trackingAccess(code, token) {
+    if (typeof token !== 'string' || !accessTokenPattern.test(token)) return null;
+    return db.prepare(`SELECT t.expires_at FROM tracking_access t JOIN booking_requests r USING(code)
+      WHERE t.code=? AND t.token_hash=? AND t.expires_at>? AND r.demo=? AND r.contact IS NOT NULL`)
+      .get(code, trackingHash(token), Date.now(), demoFlag) ?? null;
+  }
+
+  function customerView(code, token) {
+    if (!trackingAccess(code, token)) return null;
+    const row = db.prepare(`SELECT r.code,r.status,r.modality,r.due_at,r.first_response_at,r.created_at,r.version,
+      e.name AS expert_name,a.start_at,a.end_at,a.meeting,a.price FROM booking_requests r
+      LEFT JOIN experts e ON e.slug=r.expert_slug LEFT JOIN appointments a USING(code) WHERE r.code=?`).get(code);
+    const changes = db.prepare(`SELECT kind,requested_start_at,status,created_at,resolved_at FROM booking_changes
+      WHERE code=? ORDER BY id DESC LIMIT 8`).all(code);
+    return { ...row, changes, csrf: digest(`tracking-form:${code}:${token}`),
+      canCancel: ['new', 'reviewing', 'confirmed'].includes(row.status) && (!row.start_at || row.start_at > iso()),
+      canReschedule: row.status === 'confirmed' && row.start_at > iso() };
+  }
+
+  function requestChange(code, token, raw) {
+    return transaction(() => {
+      const view = customerView(code, token);
+      if (!view) throw new FormError(404, 'Liên kết theo dõi không còn hiệu lực.');
+      const kind = text(raw.kind);
+      if (!oneOf(kind, changeKinds)) throw new FormError(422, 'Chọn đổi giờ hoặc hủy.');
+      const suggested = kind === 'reschedule' ? parseSlot(text(raw.requestedSlot)) : null;
+      if (kind === 'reschedule' && (!suggested || suggested <= new Date() || suggested.toISOString() === view.start_at)) {
+        throw new FormError(422, 'Chọn một giờ mới trong tương lai theo giờ Việt Nam.');
+      }
+      const suggestedAt = suggested?.toISOString() ?? null;
+      const pending = view.changes.find((change) => change.status === 'pending');
+      if (pending) {
+        if (pending.kind === kind && pending.requested_start_at === suggestedAt) return;
+        throw new FormError(409, 'Điều phối đang xử lý một đề nghị của bạn.');
+      }
+      if (view.version !== Number(raw.version)) throw new FormError(409, 'Lịch vừa thay đổi. Vui lòng xem lại trước khi gửi.');
+      if ((kind === 'reschedule' && !view.canReschedule) || (kind === 'cancel' && !view.canCancel)) {
+        throw new FormError(409, 'Trạng thái lịch hiện tại không cho phép gửi đề nghị này.');
+      }
+      const now = iso();
+      db.prepare(`INSERT INTO booking_changes(code,kind,requested_start_at,status,created_at)
+        VALUES (?,?,?,'pending',?)`).run(code, kind, suggestedAt, now);
+      db.prepare('UPDATE booking_requests SET version=version+1,updated_at=? WHERE code=?').run(now, code);
+      addHistory(code, 'customer', view.status, view.status, `customer_${kind}`, now);
+    });
+  }
+
   function newBooking(raw, address) {
     const key = text(raw.requestKey);
     const expertSlug = text(raw.expertSlug) || null;
@@ -262,7 +334,9 @@ export function createStore(config) {
       const prior = db.prepare('SELECT code,fingerprint,due_at,demo FROM booking_requests WHERE request_key=?').get(key);
       if (prior) {
         if (prior.fingerprint !== fingerprint || prior.demo !== demoFlag) throw new FormError(409, 'Nội dung khác yêu cầu trước. Hãy mở lại biểu mẫu để gửi yêu cầu mới.');
-        return { code: prior.code, status: 'new', dueAt: prior.due_at, created: false };
+        const token = digest(`tracking-initial:${prior.code}:${key}`);
+        const path = trackingAccess(prior.code, token) ? trackingPath(prior.code, token) : null;
+        return { code: prior.code, status: 'new', dueAt: prior.due_at, created: false, trackingPath: path };
       }
       if (!bookingEnabled()) throw new FormError(503, 'Trị Liệu đang tạm dừng nhận yêu cầu mới.');
       const candidates = listExperts().filter((item) => item.open && item.modalities.includes(modality));
@@ -281,7 +355,9 @@ export function createStore(config) {
       addHistory(code, 'system', null, 'new', 'received', iso(now));
       queueNotification(code, 'follow_up', iso(now));
       addMetric('booking_sent', source, now);
-      return { code, status: 'new', dueAt, created: true };
+      const token = digest(`tracking-initial:${code}:${key}`);
+      saveTracking(code, token, now);
+      return { code, status: 'new', dueAt, created: true, trackingPath: trackingPath(code, token) };
     });
   }
 
@@ -293,15 +369,52 @@ export function createStore(config) {
       appointment: db.prepare('SELECT * FROM appointments WHERE code=?').get(code),
       history: db.prepare('SELECT * FROM booking_events WHERE code=? ORDER BY id DESC').all(code),
       notices: db.prepare('SELECT * FROM notifications WHERE code=? ORDER BY id DESC').all(code),
+      pendingChange: db.prepare("SELECT * FROM booking_changes WHERE code=? AND status='pending'").get(code) ?? null,
+      trackingExpiresAt: db.prepare('SELECT expires_at FROM tracking_access WHERE code=?').get(code)?.expires_at ?? null,
     };
   }
 
-  function queue(filter) {
+  function workQueueSql() {
+    return `WITH work AS (
+      SELECT r.code,r.status,r.first_response_at,r.due_at,r.assigned_to,e.name AS expert_name,
+        c.kind AS change_kind,c.created_at AS change_at,
+        EXISTS(SELECT 1 FROM notifications n WHERE n.code=r.code AND n.status='pending') AS needs_contact,
+        (r.status IN ('new','reviewing') AND r.first_response_at IS NULL) AS waiting
+      FROM booking_requests r LEFT JOIN experts e ON e.slug=r.expert_slug
+      LEFT JOIN booking_changes c ON c.code=r.code AND c.status='pending'
+      WHERE r.demo=?
+    ), classified AS (
+      SELECT *, waiting AND due_at<=? AS overdue, waiting AND due_at>? AND due_at<=? AS soon FROM work
+    )`;
+  }
+
+  function queue(filter, lane = 'all', at = Date.now()) {
     const statusFilter = ['new', 'reviewing', 'confirmed', ...terminal].includes(filter) ? filter : null;
-    return db.prepare(`SELECT r.*, e.name AS expert_name FROM booking_requests r LEFT JOIN experts e ON e.slug=r.expert_slug
-      WHERE r.demo=? AND (? IS NULL OR r.status=?) ORDER BY
-      CASE r.status WHEN 'new' THEN 0 WHEN 'reviewing' THEN 1 WHEN 'confirmed' THEN 2 ELSE 3 END,
-      r.due_at ASC LIMIT 100`).all(demoFlag, statusFilter, statusFilter);
+    const condition = {
+      all: '1', priority: '(waiting OR change_kind IS NOT NULL OR needs_contact)', overdue: 'overdue',
+      changes: 'change_kind IS NOT NULL', soon: 'soon', waiting: 'waiting', notices: 'needs_contact',
+    };
+    const where = condition[oneOf(lane, queueLanes) ? lane : 'all'];
+    return db.prepare(`${workQueueSql()} SELECT * FROM classified
+      WHERE (${where}) AND (? IS NULL OR status=?) ORDER BY
+      CASE WHEN overdue THEN 0 WHEN change_kind IS NOT NULL THEN 1 WHEN soon THEN 2
+        WHEN waiting THEN 3 WHEN needs_contact THEN 4 ELSE 5 END,
+      CASE WHEN NOT overdue AND change_kind IS NOT NULL THEN change_at ELSE due_at END ASC, code ASC LIMIT 100`)
+      .all(demoFlag, iso(at), iso(at), iso(at + config.queueSoonHours * HOUR), statusFilter, statusFilter);
+  }
+
+  function queueCounts(at = Date.now()) {
+    return db.prepare(`${workQueueSql()} SELECT
+      count(*) AS "all",count(*) FILTER(WHERE waiting OR change_kind IS NOT NULL OR needs_contact) AS priority,
+      count(*) FILTER(WHERE overdue) AS overdue,count(*) FILTER(WHERE soon) AS soon,
+      count(*) FILTER(WHERE waiting) AS waiting,count(*) FILTER(WHERE change_kind IS NOT NULL) AS changes,
+      count(*) FILTER(WHERE needs_contact) AS notices FROM classified`)
+      .get(demoFlag, iso(at), iso(at), iso(at + config.queueSoonHours * HOUR));
+  }
+
+  function resolveChange(booking, actor, status, now) {
+    db.prepare('UPDATE booking_changes SET status=?,resolved_at=?,resolved_by=? WHERE id=? AND status=\'pending\'')
+      .run(status, now, actor, booking.pendingChange.id);
   }
 
   function updateBooking(code, raw, actor) {
@@ -311,6 +424,24 @@ export function createStore(config) {
       if (booking.version !== Number(raw.version)) throw new FormError(409, 'Yêu cầu vừa được cập nhật. Tải lại dữ liệu trước khi thao tác.');
       const action = text(raw.action);
       const now = iso();
+      if (action === 'rotate_tracking') {
+        if (!booking.contact || raw.verifiedRecipient !== '1') throw new FormError(422, 'Đối chiếu người nhận với thông tin liên hệ trước khi cấp lại liên kết.');
+        const token = randomBytes(32).toString('hex');
+        saveTracking(code, token, Date.now());
+        db.prepare('UPDATE booking_requests SET version=version+1 WHERE code=?').run(code);
+        addHistory(code, actor, booking.status, booking.status, 'rotate_tracking', now);
+        return { trackingPath: trackingPath(code, token) };
+      }
+      if (action === 'decline_change') {
+        if (!booking.pendingChange || booking.pendingChange.id !== Number(raw.changeId)) {
+          throw new FormError(409, 'Đề nghị đã được cập nhật hoặc không còn tồn tại.');
+        }
+        resolveChange(booking, actor, 'declined', now);
+        queueNotification(code, 'change_declined', now);
+        db.prepare('UPDATE booking_requests SET version=version+1,updated_at=? WHERE code=?').run(now, code);
+        addHistory(code, actor, booking.status, booking.status, action, now);
+        return;
+      }
       if (action === 'notice_done') {
         const notice = db.prepare("UPDATE notifications SET status='done',updated_at=? WHERE code=? AND id=? AND status='pending'")
           .run(now, code, Number(raw.noticeId));
@@ -330,6 +461,7 @@ export function createStore(config) {
       }
       let expertSlug = booking.expert_slug;
       if (next === 'confirmed') {
+        if (booking.pendingChange?.kind === 'cancel') throw new FormError(409, 'Xử lý đề nghị hủy trước khi xác nhận hoặc đổi giờ.');
         const expert = getExpert(text(raw.expertSlug) || expertSlug || '', false);
         const date = parseSlot(text(raw.slot));
         const meeting = text(raw.meeting);
@@ -343,6 +475,9 @@ export function createStore(config) {
         }
         expertSlug = expert.slug;
         const start = date.toISOString();
+        if (booking.pendingChange?.kind === 'reschedule' && booking.appointment?.start_at === start) {
+          throw new FormError(422, 'Cần chọn giờ khác để xử lý đề nghị đổi lịch.');
+        }
         const end = iso(date.valueOf() + expert.minutes * 60_000);
         const overlap = db.prepare(`SELECT 1 FROM appointments a JOIN booking_requests r ON a.code=r.code
           WHERE a.expert_slug=? AND a.code<>? AND r.status='confirmed' AND a.start_at<? AND a.end_at>?`)
@@ -353,9 +488,27 @@ export function createStore(config) {
           expert_slug=excluded.expert_slug,start_at=excluded.start_at,end_at=excluded.end_at,
           price=excluded.price,meeting=excluded.meeting,updated_at=excluded.updated_at`)
           .run(code, expertSlug, start, end, price, meeting, now);
+        db.prepare(`UPDATE notifications SET status='superseded',updated_at=?
+          WHERE code=? AND kind IN ('confirmation','reschedule') AND status='pending'`).run(now, code);
         queueNotification(code, booking.status === 'confirmed' ? 'reschedule' : 'confirmation', now);
       }
+      if (terminal.includes(next)) {
+        db.prepare(`UPDATE notifications SET status='superseded',updated_at=?
+          WHERE code=? AND kind IN ('confirmation','reschedule') AND status='pending'`).run(now, code);
+      }
       if (next === 'canceled' && booking.appointment) queueNotification(code, 'cancellation', now);
+      if (booking.pendingChange) {
+        const kind = booking.pendingChange.kind;
+        if ((kind === 'reschedule' && next === 'confirmed') || (kind === 'cancel' && next === 'canceled')) {
+          resolveChange(booking, actor, 'accepted', now);
+          if (next === 'canceled' && !booking.appointment) queueNotification(code, 'cancellation', now);
+        } else if (terminal.includes(next)) {
+          resolveChange(booking, actor, 'closed', now);
+        }
+      }
+      if (canRespond || terminal.includes(next)) {
+        db.prepare(`UPDATE notifications SET status='done',updated_at=? WHERE code=? AND kind='follow_up' AND status='pending'`).run(now, code);
+      }
       const assigned = booking.assigned_to || actor;
       const firstResponse = canRespond ? now : booking.first_response_at;
       db.prepare(`UPDATE booking_requests SET status=?,expert_slug=?,assigned_to=?,first_response_at=?,updated_at=?,
@@ -454,6 +607,8 @@ export function createStore(config) {
     return transaction(() => {
       const count = db.prepare(`SELECT count(*) AS total FROM booking_requests WHERE ${criteria}`).get(cutoff, demoFlag).total;
       if (apply) {
+        db.prepare(`DELETE FROM tracking_access WHERE code IN (SELECT code FROM booking_requests WHERE ${criteria})`).run(cutoff, demoFlag);
+        db.prepare(`UPDATE booking_changes SET requested_start_at=NULL WHERE code IN (SELECT code FROM booking_requests WHERE ${criteria})`).run(cutoff, demoFlag);
         db.prepare(`UPDATE appointments SET meeting=NULL WHERE code IN (SELECT code FROM booking_requests WHERE ${criteria})`).run(cutoff, demoFlag);
         db.prepare(`UPDATE booking_requests SET contact=NULL,display_name=NULL,time_preference='',fingerprint='',request_key=code WHERE ${criteria}`).run(cutoff, demoFlag);
       }
@@ -463,7 +618,8 @@ export function createStore(config) {
 
   return {
     getExpert, listExperts, saveExpert, bookingEnabled, setPaused, addMetric, rateLimit, newBooking, requestDetail,
-    queue, updateBooking, login, logout, session, setStaff, publicArticles, reviewArticle, dashboard, agenda, auditRead, redact,
+    queue, queueCounts, updateBooking, trackingAccess, customerView, requestChange,
+    login, logout, session, setStaff, publicArticles, reviewArticle, dashboard, agenda, auditRead, redact,
     close: () => db.close(),
   };
 }

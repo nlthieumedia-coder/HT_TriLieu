@@ -10,6 +10,12 @@ export const requestStates = {
   new: 'Mới', reviewing: 'Đang xử lý', confirmed: 'Đã xác nhận',
   completed: 'Đã diễn ra', no_show: 'Không tham dự', canceled: 'Đã hủy', closed: 'Đã đóng',
 };
+export const changeKinds = { reschedule: 'Đổi giờ hẹn', cancel: 'Hủy yêu cầu hoặc lịch hẹn' };
+export const changeStates = { pending: 'Chờ điều phối xử lý', accepted: 'Đã chấp nhận', declined: 'Đã từ chối', closed: 'Đã đóng theo trạng thái lịch' };
+export const queueLanes = {
+  priority: 'Cần xử lý', overdue: 'Quá hạn', changes: 'Đổi hoặc hủy', soon: 'Sắp quá hạn',
+  waiting: 'Chưa phản hồi', notices: 'Việc cần liên hệ', all: 'Tất cả',
+};
 export const sources = { direct: 'Trực tiếp / chưa rõ', expert: 'Giới thiệu từ chuyên gia', facebook: 'Facebook', zalo: 'Zalo', article: 'Bài viết' };
 
 export const demoExperts = [

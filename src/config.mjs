@@ -44,6 +44,8 @@ export function loadConfig(env = process.env) {
     policyVersion: env.POLICY_VERSION?.trim() || 'demo-v1',
     retentionDays: boundedInt(env.RETENTION_DAYS, 90, 1, 3650, 'RETENTION_DAYS'),
     slaHours: boundedInt(env.SLA_HOURS, 24, 1, 168, 'SLA_HOURS'),
+    trackingDays: boundedInt(env.TRACKING_DAYS, 30, 1, 365, 'TRACKING_DAYS'),
+    queueSoonHours: boundedInt(env.QUEUE_SOON_HOURS, 2, 1, 48, 'QUEUE_SOON_HOURS'),
     bookingOpen: env.BOOKING_OPEN === undefined ? demo : env.BOOKING_OPEN === 'true',
     matching: env.ALLOW_MATCHING === undefined ? demo : env.ALLOW_MATCHING === 'true',
     trustProxyIp: env.TRUST_PROXY_IP || '',

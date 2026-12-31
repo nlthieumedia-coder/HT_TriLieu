@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { makeApp } from '../src/server.mjs';
 import { loadConfig } from '../src/config.mjs';
 
@@ -46,6 +50,29 @@ async function detail(app, code, headers) {
     }, headers),
   };
 }
+
+async function unlockTracking(app, link) {
+  const [path, accessKey] = link.split('#');
+  const response = await app.form(path, { action: 'unlock', accessKey });
+  assert.equal(response.status, 303);
+  assert.equal(response.headers.get('location'), path);
+  const cookie = response.headers.get('set-cookie');
+  assert.ok(cookie.includes(`Path=${path};`));
+  assert.ok(cookie.includes('HttpOnly; SameSite=Strict'));
+  return { path, accessKey, headers: { Cookie: cookie.split(';')[0] } };
+}
+
+async function trackingForm(app, session) {
+  const response = await app.get(session.path, session.headers);
+  assert.equal(response.status, 200);
+  const content = await response.text();
+  const csrf = content.match(/name="csrf" value="([^"]+)"/)[1];
+  const version = content.match(/name="version" value="(\d+)"/)?.[1];
+  const submit = (fields) => app.form(session.path, { action: 'change', version, csrf, ...fields }, session.headers);
+  return { content, submit };
+}
+
+const futureSlot = (hours) => new Date(Date.now() + hours * 3_600_000).toISOString().slice(0, 16);
 
 test('Trang công khai, bộ lọc, link cũ và tài nguyên trả kết quả đúng', async (t) => {
   const app = await start(t);
@@ -163,4 +190,145 @@ test('Production không dùng hồ sơ mẫu, yêu cầu hồ sơ đã xác minh
   const sitemap = await (await app.get('/sitemap.xml')).text();
   assert.match(sitemap, /\/experts\/thu-nghiem/);
   assert.doesNotMatch(sitemap, /\/dat-hen|\/dieu-phoi|\/tu-danh-gia/);
+});
+
+test('Liên kết theo dõi chỉ mở đúng yêu cầu, có khóa riêng và hỗ trợ đóng phiên', async (t) => {
+  const app = await start(t);
+  const input = booking({ contact: 'rieng-tu@example.com' });
+  const result = await (await app.api(input)).json();
+  const retry = await (await app.api(input)).json();
+  assert.equal(retry.trackingPath, result.trackingPath);
+  assert.match(result.trackingPath, /^\/theo-doi\/TL-[A-F0-9]{16}#[0-9a-f]{64}$/);
+  const [path] = result.trackingPath.split('#');
+  const publicPage = await app.get(path);
+  assert.equal(publicPage.headers.get('cache-control'), 'no-store');
+  assert.equal(publicPage.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.match(await publicPage.text(), /Mở trang theo dõi/);
+  assert.equal((await app.form(path, { action: 'unlock', accessKey: '0'.repeat(64) })).status, 404);
+  const session = await unlockTracking(app, result.trackingPath);
+  const tracking = await trackingForm(app, session);
+  assert.match(tracking.content, /Yêu cầu của bạn/);
+  assert.match(tracking.content, /Hạn phản hồi/);
+  assert.ok(!tracking.content.includes('rieng-tu@example.com'));
+  assert.ok(!tracking.content.includes(session.accessKey));
+  const other = await (await app.api(booking())).json();
+  const otherPath = other.trackingPath.split('#')[0];
+  assert.match(await (await app.get(otherPath, session.headers)).text(), /Mở trang theo dõi/);
+  assert.equal((await app.form(otherPath, { action: 'unlock', accessKey: session.accessKey })).status, 404);
+  assert.equal((await tracking.submit({ action: 'lock', csrf: 'sai' })).status, 403);
+  const locked = await tracking.submit({ action: 'lock' });
+  assert.equal(locked.status, 303);
+  assert.match(locked.headers.get('set-cookie'), /Max-Age=0/);
+});
+
+test('Đổi giờ từ trang khách vào hàng đợi, giữ lịch cũ đến lúc điều phối xác nhận', async (t) => {
+  const app = await start(t);
+  const admin = await signIn(app);
+  const row = await (await app.api(booking())).json();
+  const session = await unlockTracking(app, row.trackingPath);
+  const original = futureSlot(60);
+  const proposed = futureSlot(72);
+  const location = 'Phòng tư vấn minh họa';
+  assert.equal((await (await detail(app, row.code, admin)).update({ action: 'responded' })).status, 303);
+  assert.equal((await (await detail(app, row.code, admin)).update({ action: 'confirmed', slot: original, meeting: location })).status, 303);
+  const snapshot = await detail(app, row.code, admin);
+  const originalStart = app.store.requestDetail(row.code).appointment.start_at;
+  const customer = await trackingForm(app, session);
+  const submits = await Promise.all([
+    customer.submit({ kind: 'reschedule', requestedSlot: proposed }),
+    customer.submit({ kind: 'reschedule', requestedSlot: proposed }),
+  ]);
+  assert.deepEqual(submits.map((result) => result.status), [303, 303]);
+  assert.equal(app.store.requestDetail(row.code).appointment.start_at, originalStart);
+  assert.equal(app.store.queueCounts().changes, 1);
+  const queue = await (await app.get('/dieu-phoi?lane=changes', admin)).text();
+  assert.match(queue, /Hàng đợi ưu tiên/);
+  assert.ok(queue.includes(row.code));
+  assert.equal((await snapshot.update({ action: 'confirmed', slot: proposed, meeting: location })).status, 409);
+  const changePage = await detail(app, row.code, admin);
+  assert.match(changePage.content, /Khách đang chờ xử lý/);
+  assert.equal((await changePage.update({ action: 'confirmed', slot: original, meeting: location })).status, 422);
+  assert.equal((await changePage.update({ action: 'confirmed', slot: proposed, meeting: location })).status, 303);
+  assert.equal(app.store.queueCounts().changes, 0);
+  assert.notEqual(app.store.requestDetail(row.code).appointment.start_at, originalStart);
+  const confirmed = await trackingForm(app, session);
+  assert.match(confirmed.content, /Lịch đã xác nhận/);
+  assert.match(confirmed.content, /Đã chấp nhận/);
+  assert.deepEqual(app.store.requestDetail(row.code).notices.filter((item) => item.status === 'pending').map((item) => item.kind), ['reschedule']);
+});
+
+test('Điều phối có thể từ chối hoặc chấp nhận hủy và khách xem được kết quả', async (t) => {
+  const app = await start(t);
+  const admin = await signIn(app);
+  const row = await (await app.api(booking())).json();
+  const session = await unlockTracking(app, row.trackingPath);
+  const customer = await trackingForm(app, session);
+  assert.equal((await customer.submit({ kind: 'cancel', csrf: 'sai' })).status, 403);
+  assert.equal((await customer.submit({ kind: 'cancel' })).status, 303);
+  assert.equal(app.store.requestDetail(row.code).status, 'new');
+  const change = app.store.requestDetail(row.code).pendingChange;
+  assert.equal((await (await detail(app, row.code, admin)).update({ action: 'decline_change', changeId: change.id })).status, 303);
+  const declined = await trackingForm(app, session);
+  assert.match(declined.content, /Đã từ chối/);
+  assert.equal((await declined.submit({ kind: 'cancel' })).status, 303);
+  assert.equal((await (await detail(app, row.code, admin)).update({ action: 'canceled' })).status, 303);
+  const canceled = await trackingForm(app, session);
+  assert.match(canceled.content, /Đã hủy/);
+  assert.match(canceled.content, /Đã chấp nhận/);
+  assert.doesNotMatch(canceled.content, /Gửi đề nghị hủy/);
+});
+
+test('Hàng đợi sắp quá hạn và đề nghị đổi hoặc hủy theo thứ tự, có lọc riêng', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tri-lieu-queue-'));
+  const path = join(dir, 'queue.sqlite');
+  const app = await start(t, { DB_PATH: path });
+  t.after(() => rmSync(dir, { recursive: true }));
+  const admin = await signIn(app);
+  const data = await Promise.all(Array.from({ length: 4 }, async () => (await app.api(booking())).json()));
+  const [late, change, soon, later] = data;
+  const now = Date.now();
+  const db = new DatabaseSync(path);
+  try {
+    const setDue = db.prepare('UPDATE booking_requests SET due_at=? WHERE code=?');
+    [-1, 8, 1, 12].forEach((hours, i) => setDue.run(new Date(now + hours * 3_600_000).toISOString(), data[i].code));
+  } finally {
+    db.close();
+  }
+  const session = await unlockTracking(app, change.trackingPath);
+  assert.equal((await (await trackingForm(app, session)).submit({ kind: 'cancel' })).status, 303);
+  assert.deepEqual(app.store.queue('', 'priority', now).map((item) => item.code), [late.code, change.code, soon.code, later.code]);
+  assert.deepEqual(app.store.queue('', 'soon', now).map((item) => item.code), [soon.code]);
+  assert.deepEqual(app.store.queue('', 'overdue', now).map((item) => item.code), [late.code]);
+  assert.equal(app.store.queueCounts(now).waiting, 4);
+  const list = await (await app.get('/dieu-phoi?lane=soon', admin)).text();
+  assert.ok(list.includes(soon.code));
+  assert.ok(!list.includes(late.code));
+});
+
+test('Cấp lại và hết hạn vô hiệu liên kết cũ, thử lại yêu cầu không khôi phục khóa cũ', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'tri-lieu-access-'));
+  const path = join(dir, 'access.sqlite');
+  const app = await start(t, { DB_PATH: path });
+  t.after(() => rmSync(dir, { recursive: true }));
+  const admin = await signIn(app);
+  const input = booking();
+  const row = await (await app.api(input)).json();
+  const old = await unlockTracking(app, row.trackingPath);
+  const db = new DatabaseSync(path);
+  try {
+    db.prepare('UPDATE tracking_access SET expires_at=0 WHERE code=?').run(row.code);
+  } finally {
+    db.close();
+  }
+  assert.match(await (await app.get(old.path, old.headers)).text(), /Mở trang theo dõi/);
+  const operator = await detail(app, row.code, admin);
+  assert.equal((await operator.update({ action: 'rotate_tracking' })).status, 422);
+  const reissued = await operator.update({ action: 'rotate_tracking', verifiedRecipient: '1' });
+  assert.equal(reissued.status, 200);
+  const markup = await reissued.text();
+  const newPath = markup.match(/value="(\/theo-doi\/TL-[A-F0-9]{16}#[0-9a-f]{64})"/)[1];
+  assert.notEqual(newPath, row.trackingPath);
+  assert.equal((await (await app.api(input)).json()).trackingPath, null);
+  assert.equal((await app.form(old.path, { action: 'unlock', accessKey: old.accessKey })).status, 404);
+  await unlockTracking(app, newPath);
 });
